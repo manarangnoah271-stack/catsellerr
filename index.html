@@ -1549,10 +1549,20 @@
                 <h3>Add a New Memory</h3>
                 <p class="drawer-sub">Choose a photo (JPG, PNG, WEBP, or GIF) to add it to your gallery.</p>
 
-                <form id="memoryUploadForm" onsubmit="return handleMemoryAdd(event)">
+                <form id="memoryUploadForm">
                     <div class="form-field">
                         <label for="memory_photo">Photo Upload</label>
                         <input type="file" id="memory_photo" accept=".jpg,.jpeg,.png,.webp,.gif" required>
+                    </div>
+
+                    <div class="form-field">
+                        <label for="memory_slot">Choose Memory Box</label>
+                        <select id="memory_slot" required>
+                            <option value="0">Memory 1</option>
+                            <option value="1">Memory 2</option>
+                            <option value="2">Memory 3</option>
+                        </select>
+                        <small>Uploading will replace the photo in the selected box, not create another card.</small>
                     </div>
 
                     <div class="form-field">
@@ -1636,7 +1646,8 @@
                     src="https://www.youtube.com/embed/6k8cpUkKK4c?rel=0&modestbranding=1"
                     title="Count on Me - Bruno Mars"
                     loading="lazy"
-                    allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerpolicy="strict-origin-when-cross-origin"
                     allowfullscreen>
                 </iframe>
             </div>
@@ -1775,7 +1786,9 @@
             document.getElementById("youtube_url").value = song.youtubeUrl;
 
             const iframe = document.getElementById("youtubePlayerFrame");
-            iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(song.youtubeId) + "?rel=0&modestbranding=1";
+            const pageOrigin = window.location.origin && window.location.origin !== "null" ? window.location.origin : "";
+            const embedParams = "?rel=0&modestbranding=1&enablejsapi=1" + (pageOrigin ? "&origin=" + encodeURIComponent(pageOrigin) : "");
+            iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(song.youtubeId) + embedParams;
             iframe.title = song.title + " - " + song.artist;
 
             document.getElementById("musicFooterTrack").innerHTML =
@@ -1810,17 +1823,121 @@
             return false;
         }
 
-        function loadMemories() {
-            try {
-                const raw = localStorage.getItem(MEMORIES_STORAGE_KEY);
-                if (raw) {
-                    const parsed = JSON.parse(raw);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        return parsed;
-                    }
+        // Uploaded photos are saved in IndexedDB, which is better suited
+        // for image files than localStorage.
+        const MEMORY_DB_NAME = "catseller_memories_db";
+        const MEMORY_STORE_NAME = "memories";
+        let memoryDb = null;
+        let memoryObjectUrls = [];
+
+        function openMemoryDatabase() {
+            return new Promise((resolve, reject) => {
+                if (!("indexedDB" in window)) {
+                    reject(new Error("This browser does not support IndexedDB."));
+                    return;
                 }
-            } catch (e) {}
-            return STARTER_MEMORIES.slice();
+
+                const request = indexedDB.open(MEMORY_DB_NAME, 2);
+                request.onupgradeneeded = function (event) {
+                    const db = request.result;
+                    let store;
+                    if (!db.objectStoreNames.contains(MEMORY_STORE_NAME)) {
+                        store = db.createObjectStore(MEMORY_STORE_NAME, { keyPath: "id" });
+                    } else {
+                        store = request.transaction.objectStore(MEMORY_STORE_NAME);
+                    }
+
+                    // Clear photos saved by the previous version so the gallery
+                    // returns to its original three placeholder memory cards.
+                    if (event.oldVersion < 2) {
+                        store.clear();
+                    }
+                };
+                request.onsuccess = function () {
+                    memoryDb = request.result;
+                    resolve(memoryDb);
+                };
+                request.onerror = function () {
+                    reject(request.error || new Error("Could not open photo storage."));
+                };
+            });
+        }
+
+        function getSavedMemories() {
+            return new Promise((resolve, reject) => {
+                if (!memoryDb) {
+                    reject(new Error("Photo storage is not ready."));
+                    return;
+                }
+                const tx = memoryDb.transaction(MEMORY_STORE_NAME, "readonly");
+                const request = tx.objectStore(MEMORY_STORE_NAME).getAll();
+                request.onsuccess = () => resolve(request.result || []);
+                request.onerror = () => reject(request.error || new Error("Could not read saved photos."));
+            });
+        }
+
+        function saveMemoryRecord(record) {
+            return new Promise((resolve, reject) => {
+                if (!memoryDb) {
+                    reject(new Error("Photo storage is not ready."));
+                    return;
+                }
+                const tx = memoryDb.transaction(MEMORY_STORE_NAME, "readwrite");
+                const store = tx.objectStore(MEMORY_STORE_NAME);
+                const request = store.getAll();
+
+                request.onsuccess = function () {
+                    // Remove the previous photo assigned to this memory box.
+                    (request.result || []).forEach(item => {
+                        if (Number(item.slot) === Number(record.slot)) {
+                            store.delete(item.id);
+                        }
+                    });
+                    store.put(record);
+                };
+                request.onerror = () => reject(request.error || new Error("Could not prepare photo storage."));
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error || new Error("Could not save this photo."));
+                tx.onabort = () => reject(tx.error || new Error("Photo saving was cancelled."));
+            });
+        }
+
+        async function loadMemories() {
+            let saved = [];
+            try {
+                saved = await getSavedMemories();
+            } catch (error) {
+                console.warn("Could not load saved memories:", error);
+            }
+
+            saved.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            const memories = STARTER_MEMORIES.map((starter, index) => ({ ...starter, slot: index }));
+            const usedSlots = new Set();
+
+            saved.forEach((item, index) => {
+                // Older saved uploads had no slot. Place those into the first
+                // available memory boxes instead of adding extra cards.
+                let slot = Number.isInteger(Number(item.slot)) && item.slot !== undefined
+                    ? Number(item.slot)
+                    : index;
+                if (slot < 0 || slot >= STARTER_MEMORIES.length || usedSlots.has(slot)) {
+                    slot = memories.findIndex((memory, i) => !usedSlots.has(i));
+                }
+                if (slot < 0 || slot >= memories.length) return;
+
+                usedSlots.add(slot);
+                const objectUrl = URL.createObjectURL(item.photo);
+                memoryObjectUrls.push(objectUrl);
+                memories[slot] = {
+                    title: item.title || STARTER_MEMORIES[slot].title,
+                    description: item.description || STARTER_MEMORIES[slot].description,
+                    img: objectUrl,
+                    fallback: "https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory+" + (slot + 1),
+                    slot: slot
+                };
+            });
+
+            return memories;
         }
 
         function escapeHtml(str) {
@@ -1892,46 +2009,79 @@
             grid.appendChild(frag);
         }
 
-        function handleMemoryAdd(event) {
+        async function handleMemoryAdd(event) {
             event.preventDefault();
+
             const fileInput = document.getElementById("memory_photo");
             const titleInput = document.getElementById("memory_title");
             const descInput = document.getElementById("memory_description");
+            const slotInput = document.getElementById("memory_slot");
+            const submitButton = document.querySelector("#memoryUploadForm button[type='submit']");
 
             const file = fileInput && fileInput.files ? fileInput.files[0] : null;
             const title = titleInput ? titleInput.value.trim() : "";
-            const description = (descInput && descInput.value.trim()) ? descInput.value.trim() : "A special moment kept in this sky-blue space.";
+            const description = (descInput && descInput.value.trim())
+                ? descInput.value.trim()
+                : "A special moment kept in this sky-blue space.";
+
             const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+            const allowedExtensions = /\.(jpe?g|png|webp|gif)$/i;
 
             if (!title) {
                 showNotice("Please enter a memory title.", "error");
                 return false;
             }
-            if (!file || allowedTypes.indexOf(file.type) === -1) {
-                showNotice("Please choose a valid JPG, PNG, WEBP, or GIF image.", "error");
+
+            if (!file || (!allowedTypes.includes(file.type) && !allowedExtensions.test(file.name))) {
+                showNotice("Please choose a JPG, PNG, WEBP, or GIF image.", "error");
                 return false;
             }
 
-            const reader = new FileReader();
-            reader.onload = function (e) {
-                const current = loadMemories();
-                current.unshift({
-                    title,
-                    description,
-                    img: String(e.target.result || ""),
-                    fallback: "https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory"
+            // A reasonable limit helps avoid very slow uploads on phones.
+            if (file.size > 15 * 1024 * 1024) {
+                showNotice("Please choose a photo smaller than 15 MB.", "error");
+                return false;
+            }
+
+            if (submitButton) {
+                submitButton.disabled = true;
+                submitButton.textContent = "Saving...";
+            }
+
+            try {
+                if (!memoryDb) await openMemoryDatabase();
+
+                await saveMemoryRecord({
+                    id: (window.crypto && crypto.randomUUID)
+                        ? crypto.randomUUID()
+                        : String(Date.now()) + "-" + Math.random().toString(16).slice(2),
+                    title: title,
+                    description: description,
+                    slot: slotInput ? Number(slotInput.value) : 0,
+                    photo: file,
+                    createdAt: Date.now()
                 });
-                try {
-                    localStorage.setItem(MEMORIES_STORAGE_KEY, JSON.stringify(current));
-                } catch (err) {
-                    showNotice("Photo is too large for browser storage; added for this session.", "error");
-                }
-                renderMemories(current);
+
+                // Refresh the visible gallery from browser storage.
+                memoryObjectUrls.forEach(url => URL.revokeObjectURL(url));
+                memoryObjectUrls = [];
+                renderMemories(await loadMemories());
+
+                const form = document.getElementById("memoryUploadForm");
+                if (form) form.reset();
                 hideMemoryUploadForm();
                 spawnClickPetals(6);
-                showNotice("New memory added to the gallery.", "success");
-            };
-            reader.readAsDataURL(file);
+                showNotice("Memory box updated successfully on this browser.", "success");
+            } catch (error) {
+                console.error("Memory upload failed:", error);
+                showNotice("Could not save the photo. Try another image or browser.", "error");
+            } finally {
+                if (submitButton) {
+                    submitButton.disabled = false;
+                    submitButton.textContent = "Upload";
+                }
+            }
+
             return false;
         }
 
@@ -2241,8 +2391,26 @@
 
         hydrateStatic3DFlowers(document);
         initAmbient3DFlowerField();
-        renderMemories(loadMemories());
         renderSong(loadSong());
+
+        // Bind the upload form explicitly so the button works even if inline
+        // form handlers are restricted by the hosting/browser environment.
+        const memoryForm = document.getElementById("memoryUploadForm");
+        if (memoryForm) {
+            memoryForm.addEventListener("submit", handleMemoryAdd);
+        }
+
+        // Start IndexedDB and render the gallery after the page is ready.
+        (async function startMemoryGallery() {
+            try {
+                await openMemoryDatabase();
+                renderMemories(await loadMemories());
+            } catch (error) {
+                console.error("Memory storage could not start:", error);
+                renderMemories(STARTER_MEMORIES);
+                showNotice("Photo saving is unavailable in this browser. You can still view the gallery.", "error");
+            }
+        })();
     </script>
 
 </body>
