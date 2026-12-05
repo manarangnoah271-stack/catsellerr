@@ -1,0 +1,5 @@
+uploads/memories/*
+!uploads/memories/.gitkeep
+data/
+.DS_Store
+Thumbs.db
