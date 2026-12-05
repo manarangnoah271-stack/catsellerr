@@ -4,6 +4,8 @@ $friendName = "Cat Seller";
 // =========================================
 // 1. MYSQLI CONNECTION & SCHEMA SETUP
 // =========================================
+mysqli_report(MYSQLI_REPORT_OFF);
+
 $dbHost = "localhost";
 $dbUser = "root";
 $dbPass = "";
@@ -56,87 +58,100 @@ function extractYouTubeVideoId(string $url): ?string {
     return null;
 }
 
-$mysqli = @new mysqli($dbHost, $dbUser, $dbPass);
+$mysqli = @new mysqli($dbHost, $dbUser, $dbPass, $dbName);
 if ($mysqli->connect_errno) {
-    $dbError = "Database connection unavailable: " . $mysqli->connect_error;
-} else {
-    $mysqli->set_charset("utf8mb4");
-    $mysqli->query("CREATE DATABASE IF NOT EXISTS `" . $mysqli->real_escape_string($dbName) . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-    if (!$mysqli->select_db($dbName)) {
-        $dbError = "Could not select database '" . $dbName . "'.";
+    // Fallback: try connecting without database name so local dev can create it if permitted
+    $serverConn = @new mysqli($dbHost, $dbUser, $dbPass);
+    if ($serverConn->connect_errno) {
+        $dbError = "Database connection failed. Check MySQL service and credentials.";
     } else {
-        $createMemoriesSql = "CREATE TABLE IF NOT EXISTS memories (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            title VARCHAR(180) NOT NULL,
-            description TEXT NOT NULL,
-            image_path VARCHAR(255) NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
-
-        $createMusicSql = "CREATE TABLE IF NOT EXISTS music_settings (
-            id INT PRIMARY KEY,
-            title VARCHAR(180) NOT NULL,
-            artist VARCHAR(180) NOT NULL,
-            youtube_url VARCHAR(500) NOT NULL,
-            youtube_id VARCHAR(32) NOT NULL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
-
-        if (!$mysqli->query($createMemoriesSql) || !$mysqli->query($createMusicSql)) {
-            $dbError = "Table setup error: " . $mysqli->error;
+        $serverConn->set_charset("utf8mb4");
+        $createdDb = @$serverConn->query("CREATE DATABASE IF NOT EXISTS `" . $serverConn->real_escape_string($dbName) . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        if ($createdDb && @$serverConn->select_db($dbName)) {
+            $mysqli = $serverConn;
         } else {
-            // Seed default song (Bruno Mars - Count on Me) if row id=1 does not exist yet
-            $defaultTitle = "Count on Me";
-            $defaultArtist = "Bruno Mars";
-            $defaultUrl = "https://www.youtube.com/watch?v=6k8cpUkKK4c";
-            $defaultVid = "6k8cpUkKK4c";
+            $dbError = "Database '" . $dbName . "' is not ready yet. Import database.sql in phpMyAdmin or MySQL.";
+            $serverConn->close();
+            $mysqli = null;
+        }
+    }
+}
 
-            $checkSong = $mysqli->prepare("SELECT id FROM music_settings WHERE id = 1");
-            if ($checkSong) {
-                $checkSong->execute();
-                $songRes = $checkSong->get_result();
-                $exists = $songRes && $songRes->num_rows > 0;
-                $checkSong->close();
+if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
+    $mysqli->set_charset("utf8mb4");
 
-                if (!$exists) {
-                    $insSong = $mysqli->prepare("INSERT INTO music_settings (id, title, artist, youtube_url, youtube_id) VALUES (1, ?, ?, ?, ?)");
-                    if ($insSong) {
-                        $insSong->bind_param("ssss", $defaultTitle, $defaultArtist, $defaultUrl, $defaultVid);
-                        $insSong->execute();
-                        $insSong->close();
-                    }
+    $createMemoriesSql = "CREATE TABLE IF NOT EXISTS `memories` (
+        `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+        `title` VARCHAR(180) NOT NULL,
+        `description` TEXT NOT NULL,
+        `image_path` VARCHAR(255) NOT NULL,
+        `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (`id`),
+        KEY `idx_memories_id_desc` (`id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+
+    $createMusicSql = "CREATE TABLE IF NOT EXISTS `music_settings` (
+        `id` INT UNSIGNED NOT NULL,
+        `title` VARCHAR(180) NOT NULL,
+        `artist` VARCHAR(180) NOT NULL,
+        `youtube_url` VARCHAR(500) NOT NULL,
+        `youtube_id` VARCHAR(32) NOT NULL,
+        `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (`id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+
+    if (!$mysqli->query($createMemoriesSql) || !$mysqli->query($createMusicSql)) {
+        $dbError = "Table setup error: " . $mysqli->error;
+    } else {
+        $defaultTitle = "Count on Me";
+        $defaultArtist = "Bruno Mars";
+        $defaultUrl = "https://www.youtube.com/watch?v=6k8cpUkKK4c";
+        $defaultVid = "6k8cpUkKK4c";
+
+        $checkSong = $mysqli->prepare("SELECT `id` FROM `music_settings` WHERE `id` = 1");
+        if ($checkSong) {
+            $checkSong->execute();
+            $songRes = $checkSong->get_result();
+            $exists = $songRes && $songRes->num_rows > 0;
+            $checkSong->close();
+
+            if (!$exists) {
+                $insSong = $mysqli->prepare("INSERT INTO `music_settings` (`id`, `title`, `artist`, `youtube_url`, `youtube_id`) VALUES (1, ?, ?, ?, ?)");
+                if ($insSong) {
+                    $insSong->bind_param("ssss", $defaultTitle, $defaultArtist, $defaultUrl, $defaultVid);
+                    $insSong->execute();
+                    $insSong->close();
                 }
             }
+        }
 
-            // Seed starter memories only when memories table is empty
-            $countRes = $mysqli->query("SELECT COUNT(*) AS total FROM memories");
-            $countRow = $countRes ? $countRes->fetch_assoc() : ["total" => 0];
-            if ((int)$countRow["total"] === 0) {
-                $seeds = [
-                    [
-                        "Little Moments",
-                        "The quiet, effortless conversations that turn an ordinary day into a good one.",
-                        "images/memory1.jpg"
-                    ],
-                    [
-                        "Good Times",
-                        "The moments that bring an instant smile whenever they cross my mind.",
-                        "images/memory2.jpg"
-                    ],
-                    [
-                        "Unforgettable",
-                        "Little things worth keeping—thank you for making every memory brighter.",
-                        "images/memory3.jpg"
-                    ]
-                ];
-                $seedStmt = $mysqli->prepare("INSERT INTO memories (title, description, image_path) VALUES (?, ?, ?)");
-                if ($seedStmt) {
-                    foreach ($seeds as $s) {
-                        $seedStmt->bind_param("sss", $s[0], $s[1], $s[2]);
-                        $seedStmt->execute();
-                    }
-                    $seedStmt->close();
+        $countRes = $mysqli->query("SELECT COUNT(*) AS total FROM `memories`");
+        $countRow = $countRes ? $countRes->fetch_assoc() : ["total" => 0];
+        if ((int)$countRow["total"] === 0) {
+            $seeds = [
+                [
+                    "Little Moments",
+                    "The quiet, effortless conversations that turn an ordinary day into a good one.",
+                    "images/memory1.jpg"
+                ],
+                [
+                    "Good Times",
+                    "The moments that bring an instant smile whenever they cross my mind.",
+                    "images/memory2.jpg"
+                ],
+                [
+                    "Unforgettable",
+                    "Little things worth keeping—thank you for making every memory brighter.",
+                    "images/memory3.jpg"
+                ]
+            ];
+            $seedStmt = $mysqli->prepare("INSERT INTO `memories` (`title`, `description`, `image_path`) VALUES (?, ?, ?)");
+            if ($seedStmt) {
+                foreach ($seeds as $s) {
+                    $seedStmt->bind_param("sss", $s[0], $s[1], $s[2]);
+                    $seedStmt->execute();
                 }
+                $seedStmt->close();
             }
         }
     }
@@ -150,7 +165,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $cleanUrl = strtok($_SERVER["REQUEST_URI"], "?");
 
     if ($action === "update_song") {
-        if ($dbError !== "" || !$mysqli || $mysqli->connect_errno) {
+        if ($dbError !== "" || !($mysqli instanceof mysqli) || $mysqli->connect_errno) {
             header("Location: " . $cleanUrl . "?notice=db_fail#music");
             exit;
         }
@@ -180,7 +195,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             $youtubeUrl = mb_substr($youtubeUrl, 0, 500);
         }
 
-        $updStmt = $mysqli->prepare("INSERT INTO music_settings (id, title, artist, youtube_url, youtube_id) VALUES (1, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE title = VALUES(title), artist = VALUES(artist), youtube_url = VALUES(youtube_url), youtube_id = VALUES(youtube_id)");
+        $updStmt = $mysqli->prepare("INSERT INTO `music_settings` (`id`, `title`, `artist`, `youtube_url`, `youtube_id`) VALUES (1, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE `title` = VALUES(`title`), `artist` = VALUES(`artist`), `youtube_url` = VALUES(`youtube_url`), `youtube_id` = VALUES(`youtube_id`)");
         if ($updStmt) {
             $updStmt->bind_param("ssss", $songTitle, $artistName, $youtubeUrl, $videoId);
             $ok = $updStmt->execute();
@@ -197,7 +212,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     }
 
     if ($action === "upload_memory") {
-        if ($dbError !== "" || !$mysqli || $mysqli->connect_errno) {
+        if ($dbError !== "" || !($mysqli instanceof mysqli) || $mysqli->connect_errno) {
             header("Location: " . $cleanUrl . "?notice=db_fail#memories");
             exit;
         }
@@ -267,7 +282,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             exit;
         }
 
-        $insertStmt = $mysqli->prepare("INSERT INTO memories (title, description, image_path) VALUES (?, ?, ?)");
+        $insertStmt = $mysqli->prepare("INSERT INTO `memories` (`title`, `description`, `image_path`) VALUES (?, ?, ?)");
         if ($insertStmt) {
             $insertStmt->bind_param("sss", $title, $description, $targetRelPath);
             $ok = $insertStmt->execute();
@@ -332,6 +347,11 @@ switch ($noticeCode) {
         break;
 }
 
+if ($dbError !== "") {
+    $statusMessage = $dbError;
+    $statusType = "error";
+}
+
 // =========================================
 // 3. LOAD CURRENT SONG & MEMORIES FROM MYSQLI
 // =========================================
@@ -343,8 +363,8 @@ $currentSong = [
 ];
 
 $memories = [];
-if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
-    $songStmt = $mysqli->prepare("SELECT title, artist, youtube_url, youtube_id FROM music_settings WHERE id = 1 LIMIT 1");
+if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
+    $songStmt = $mysqli->prepare("SELECT `title`, `artist`, `youtube_url`, `youtube_id` FROM `music_settings` WHERE `id` = 1 LIMIT 1");
     if ($songStmt) {
         $songStmt->execute();
         $sRes = $songStmt->get_result();
@@ -362,7 +382,7 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
         $songStmt->close();
     }
 
-    $selectStmt = $mysqli->prepare("SELECT id, title, description, image_path, created_at FROM memories ORDER BY id DESC");
+    $selectStmt = $mysqli->prepare("SELECT `id`, `title`, `description`, `image_path`, `created_at` FROM `memories` ORDER BY `id` DESC");
     if ($selectStmt) {
         $selectStmt->execute();
         $result = $selectStmt->get_result();
@@ -1187,7 +1207,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             background: linear-gradient(135deg, #7DC5E8 0%, #4A90B8 100%);
         }
 
-        /* Hidden by default on load; toggled smoothly without page reload */
         .upload-drawer {
             display: none;
             width: 100%;
@@ -1278,7 +1297,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             color: var(--text-main);
         }
 
-        /* Responsive Memory Gallery: 3 cols desktop, 2 cols tablet/large phone, 1 col small phone */
         .memory-gallery {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1594,9 +1612,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             border-top: 1px solid #CBE7F8;
         }
 
-        /* =========================================
-           RESPONSIVE BREAKPOINTS (320px TO 1024px+)
-        ========================================= */
         @media (max-width: 1024px) {
             .memory-gallery {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1656,7 +1671,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             }
         }
 
-        /* Large phones (431px - 600px): 2-column gallery */
         @media (max-width: 600px) {
             .memory-gallery {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1690,7 +1704,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             }
         }
 
-        /* Standard & small mobile phones (<= 430px down to 320px) */
         @media (max-width: 430px) {
             header {
                 padding: 12px 4.5%;
@@ -1935,7 +1948,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
                 <span id="toggleMemoryBtnLabel">+ Add New Memory</span>
             </button>
 
-            <!-- Hidden by default on load; resets to hidden after successful upload -->
             <div class="upload-drawer" id="memoryUploadDrawer" aria-hidden="true">
                 <h3>Add a New Memory</h3>
                 <p class="drawer-sub">Upload a photo (JPG, PNG, WEBP, or GIF up to 5 MB) to save it to the gallery.</p>
@@ -2031,7 +2043,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
                 </button>
             </div>
 
-            <!-- Hidden by default; reveals song settings form when clicked -->
             <div class="song-settings-drawer" id="songSettingsDrawer" aria-hidden="true">
                 <div class="song-settings-title">Update Featured YouTube Song</div>
 
@@ -2128,7 +2139,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
 
         const prefersReducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-        // Clean redirect notice query from URL bar after page load
         (function cleanNoticeParam() {
             if (window.location.search.indexOf("notice=") !== -1) {
                 const url = new URL(window.location.href);
@@ -2137,7 +2147,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             }
         })();
 
-        // Prevent duplicate accidental form submissions
         function handleSingleSubmit(formEl) {
             if (!formEl) return;
             if (formEl.dataset.submitting === "true") {
@@ -2152,7 +2161,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             return true;
         }
 
-        // Build individual CSS 3D petals for any .flower-3d-object element
         function build3DFlowerElement(petals = 8, sizePx = null) {
             const count = Math.max(5, Math.min(12, parseInt(petals, 10) || 8));
             const flower = document.createElement("div");
@@ -2247,7 +2255,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             field.appendChild(frag);
         }
 
-        // JS-controlled CSS 3D flower bloom transition between sections (~25% larger)
         function playSectionFlowerTransition() {
             if (prefersReducedMotion) return;
 
@@ -2288,7 +2295,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             }, 1150);
         }
 
-        // Mobile navigation menu controls
         function setMobileMenuState(open) {
             const btn = document.getElementById("hamburgerBtn");
             const links = document.getElementById("primaryNavLinks");
@@ -2371,9 +2377,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             }
         }
 
-        // =========================================
-        // MEMORIES UPLOAD FORM TOGGLE
-        // =========================================
         function showMemoryUploadForm() {
             const drawer = document.getElementById("memoryUploadDrawer");
             const btn = document.getElementById("toggleMemoryFormBtn");
@@ -2429,9 +2432,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             }
         }
 
-        // =========================================
-        // SONG SETTINGS FORM TOGGLE
-        // =========================================
         function toggleSongSettingsForm() {
             const drawer = document.getElementById("songSettingsDrawer");
             const btn = document.getElementById("changeSongToggleBtn");
@@ -2470,9 +2470,6 @@ if ($dbError === "" && $mysqli && !$mysqli->connect_errno) {
             }
         }
 
-        // =========================================
-        // MEMORY PHOTO MODAL
-        // =========================================
         function openMemoryModal(cardEl) {
             const modal = document.getElementById("photoModal");
             const imgEl = document.getElementById("modalPhotoImg");
