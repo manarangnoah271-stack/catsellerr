@@ -1,404 +1,9 @@
-<?php
-$friendName = "Cat Seller";
-
-// =========================================
-// 1. MYSQLI CONNECTION & SCHEMA SETUP
-// =========================================
-mysqli_report(MYSQLI_REPORT_OFF);
-
-$dbHost = "localhost";
-$dbUser = "root";
-$dbPass = "";
-$dbName = "cat_seller_space";
-
-$baseDir = __DIR__;
-$memoryUploadDir = $baseDir . "/uploads/memories";
-if (!is_dir($memoryUploadDir)) {
-    mkdir($memoryUploadDir, 0775, true);
-}
-
-$statusMessage = "";
-$statusType = "info";
-$dbError = "";
-
-function extractYouTubeVideoId(string $url): ?string {
-    $trimmed = trim($url);
-    if ($trimmed === "") {
-        return null;
-    }
-    $parts = @parse_url($trimmed);
-    if (!is_array($parts)) {
-        return null;
-    }
-    $scheme = strtolower($parts["scheme"] ?? "");
-    if (!in_array($scheme, ["http", "https"], true)) {
-        return null;
-    }
-    $host = strtolower($parts["host"] ?? "");
-    $host = preg_replace('/^www\./', '', $host);
-
-    $videoId = "";
-    if ($host === "youtu.be") {
-        $pathSegs = explode("/", trim($parts["path"] ?? "", "/"));
-        $videoId = $pathSegs[0] ?? "";
-    } elseif ($host === "youtube.com" || $host === "m.youtube.com" || $host === "music.youtube.com") {
-        $path = trim($parts["path"] ?? "", "/");
-        if ($path === "watch") {
-            parse_str($parts["query"] ?? "", $queryArgs);
-            $videoId = (string)($queryArgs["v"] ?? "");
-        } elseif (strpos($path, "embed/") === 0 || strpos($path, "shorts/") === 0 || strpos($path, "v/") === 0) {
-            $segs = explode("/", $path);
-            $videoId = $segs[1] ?? "";
-        }
-    }
-
-    if (preg_match('/^[A-Za-z0-9_-]{11}$/', $videoId)) {
-        return $videoId;
-    }
-    return null;
-}
-
-$mysqli = @new mysqli($dbHost, $dbUser, $dbPass, $dbName);
-if ($mysqli->connect_errno) {
-    // Fallback: try connecting without database name so local dev can create it if permitted
-    $serverConn = @new mysqli($dbHost, $dbUser, $dbPass);
-    if ($serverConn->connect_errno) {
-        $dbError = "Database connection failed. Check MySQL service and credentials.";
-    } else {
-        $serverConn->set_charset("utf8mb4");
-        $createdDb = @$serverConn->query("CREATE DATABASE IF NOT EXISTS `" . $serverConn->real_escape_string($dbName) . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-        if ($createdDb && @$serverConn->select_db($dbName)) {
-            $mysqli = $serverConn;
-        } else {
-            $dbError = "Database '" . $dbName . "' is not ready yet. Import database.sql in phpMyAdmin or MySQL.";
-            $serverConn->close();
-            $mysqli = null;
-        }
-    }
-}
-
-if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
-    $mysqli->set_charset("utf8mb4");
-
-    $createMemoriesSql = "CREATE TABLE IF NOT EXISTS `memories` (
-        `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-        `title` VARCHAR(180) NOT NULL,
-        `description` TEXT NOT NULL,
-        `image_path` VARCHAR(255) NOT NULL,
-        `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (`id`),
-        KEY `idx_memories_id_desc` (`id`)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
-
-    $createMusicSql = "CREATE TABLE IF NOT EXISTS `music_settings` (
-        `id` INT UNSIGNED NOT NULL,
-        `title` VARCHAR(180) NOT NULL,
-        `artist` VARCHAR(180) NOT NULL,
-        `youtube_url` VARCHAR(500) NOT NULL,
-        `youtube_id` VARCHAR(32) NOT NULL,
-        `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        PRIMARY KEY (`id`)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
-
-    if (!$mysqli->query($createMemoriesSql) || !$mysqli->query($createMusicSql)) {
-        $dbError = "Table setup error: " . $mysqli->error;
-    } else {
-        $defaultTitle = "Count on Me";
-        $defaultArtist = "Bruno Mars";
-        $defaultUrl = "https://www.youtube.com/watch?v=6k8cpUkKK4c";
-        $defaultVid = "6k8cpUkKK4c";
-
-        $checkSong = $mysqli->prepare("SELECT `id` FROM `music_settings` WHERE `id` = 1");
-        if ($checkSong) {
-            $checkSong->execute();
-            $songRes = $checkSong->get_result();
-            $exists = $songRes && $songRes->num_rows > 0;
-            $checkSong->close();
-
-            if (!$exists) {
-                $insSong = $mysqli->prepare("INSERT INTO `music_settings` (`id`, `title`, `artist`, `youtube_url`, `youtube_id`) VALUES (1, ?, ?, ?, ?)");
-                if ($insSong) {
-                    $insSong->bind_param("ssss", $defaultTitle, $defaultArtist, $defaultUrl, $defaultVid);
-                    $insSong->execute();
-                    $insSong->close();
-                }
-            }
-        }
-
-        $countRes = $mysqli->query("SELECT COUNT(*) AS total FROM `memories`");
-        $countRow = $countRes ? $countRes->fetch_assoc() : ["total" => 0];
-        if ((int)$countRow["total"] === 0) {
-            $seeds = [
-                [
-                    "Little Moments",
-                    "The quiet, effortless conversations that turn an ordinary day into a good one.",
-                    "images/memory1.jpg"
-                ],
-                [
-                    "Good Times",
-                    "The moments that bring an instant smile whenever they cross my mind.",
-                    "images/memory2.jpg"
-                ],
-                [
-                    "Unforgettable",
-                    "Little things worth keeping—thank you for making every memory brighter.",
-                    "images/memory3.jpg"
-                ]
-            ];
-            $seedStmt = $mysqli->prepare("INSERT INTO `memories` (`title`, `description`, `image_path`) VALUES (?, ?, ?)");
-            if ($seedStmt) {
-                foreach ($seeds as $s) {
-                    $seedStmt->bind_param("sss", $s[0], $s[1], $s[2]);
-                    $seedStmt->execute();
-                }
-                $seedStmt->close();
-            }
-        }
-    }
-}
-
-// =========================================
-// 2. POST HANDLERS (POST / REDIRECT / GET)
-// =========================================
-if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $action = $_POST["action"] ?? "";
-    $cleanUrl = strtok($_SERVER["REQUEST_URI"], "?");
-
-    if ($action === "update_song") {
-        if ($dbError !== "" || !($mysqli instanceof mysqli) || $mysqli->connect_errno) {
-            header("Location: " . $cleanUrl . "?notice=db_fail#music");
-            exit;
-        }
-
-        $songTitle = trim((string)($_POST["song_title"] ?? ""));
-        $artistName = trim((string)($_POST["artist_name"] ?? ""));
-        $youtubeUrl = trim((string)($_POST["youtube_url"] ?? ""));
-
-        if ($songTitle === "" || $artistName === "") {
-            header("Location: " . $cleanUrl . "?notice=missing_song_fields#music");
-            exit;
-        }
-
-        $videoId = extractYouTubeVideoId($youtubeUrl);
-        if ($videoId === null) {
-            header("Location: " . $cleanUrl . "?notice=invalid_yt_url#music");
-            exit;
-        }
-
-        if (mb_strlen($songTitle) > 180) {
-            $songTitle = mb_substr($songTitle, 0, 180);
-        }
-        if (mb_strlen($artistName) > 180) {
-            $artistName = mb_substr($artistName, 0, 180);
-        }
-        if (mb_strlen($youtubeUrl) > 500) {
-            $youtubeUrl = mb_substr($youtubeUrl, 0, 500);
-        }
-
-        $updStmt = $mysqli->prepare("INSERT INTO `music_settings` (`id`, `title`, `artist`, `youtube_url`, `youtube_id`) VALUES (1, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE `title` = VALUES(`title`), `artist` = VALUES(`artist`), `youtube_url` = VALUES(`youtube_url`), `youtube_id` = VALUES(`youtube_id`)");
-        if ($updStmt) {
-            $updStmt->bind_param("ssss", $songTitle, $artistName, $youtubeUrl, $videoId);
-            $ok = $updStmt->execute();
-            $updStmt->close();
-
-            if ($ok) {
-                header("Location: " . $cleanUrl . "?notice=song_saved#music");
-                exit;
-            }
-        }
-
-        header("Location: " . $cleanUrl . "?notice=db_fail#music");
-        exit;
-    }
-
-    if ($action === "upload_memory") {
-        if ($dbError !== "" || !($mysqli instanceof mysqli) || $mysqli->connect_errno) {
-            header("Location: " . $cleanUrl . "?notice=db_fail#memories");
-            exit;
-        }
-
-        $title = trim((string)($_POST["memory_title"] ?? ""));
-        $description = trim((string)($_POST["memory_description"] ?? ""));
-
-        if ($title === "") {
-            header("Location: " . $cleanUrl . "?notice=missing_title#memories");
-            exit;
-        }
-        if ($description === "") {
-            $description = "A special moment kept in this sky-blue space.";
-        }
-        if (mb_strlen($title) > 180) {
-            $title = mb_substr($title, 0, 180);
-        }
-
-        if (!isset($_FILES["memory_photo"]) || !is_array($_FILES["memory_photo"])) {
-            header("Location: " . $cleanUrl . "?notice=no_file#memories");
-            exit;
-        }
-
-        $uploadErr = (int)$_FILES["memory_photo"]["error"];
-        if ($uploadErr !== UPLOAD_ERR_OK) {
-            header("Location: " . $cleanUrl . "?notice=upload_err#memories");
-            exit;
-        }
-
-        $tmpPath = (string)$_FILES["memory_photo"]["tmp_name"];
-        $fileSize = (int)$_FILES["memory_photo"]["size"];
-        $origName = (string)$_FILES["memory_photo"]["name"];
-        $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
-
-        $allowedExt = ["jpg", "jpeg", "png", "webp", "gif"];
-        $allowedMime = ["image/jpeg", "image/png", "image/webp", "image/gif"];
-        $maxBytes = 5 * 1024 * 1024; // 5 MB
-
-        $finfo = finfo_open(FILEINFO_MIME_TYPE);
-        $detectedMime = $finfo ? finfo_file($finfo, $tmpPath) : "";
-        if ($finfo) {
-            finfo_close($finfo);
-        }
-
-        $imgInfo = @getimagesize($tmpPath);
-
-        if (
-            !in_array($ext, $allowedExt, true) ||
-            !in_array($detectedMime, $allowedMime, true) ||
-            $imgInfo === false
-        ) {
-            header("Location: " . $cleanUrl . "?notice=bad_type#memories");
-            exit;
-        }
-
-        if ($fileSize <= 0 || $fileSize > $maxBytes) {
-            header("Location: " . $cleanUrl . "?notice=too_large#memories");
-            exit;
-        }
-
-        $safeFileName = "mem_" . bin2hex(random_bytes(8)) . "." . $ext;
-        $targetAbsPath = $memoryUploadDir . "/" . $safeFileName;
-        $targetRelPath = "uploads/memories/" . $safeFileName;
-
-        if (!move_uploaded_file($tmpPath, $targetAbsPath)) {
-            header("Location: " . $cleanUrl . "?notice=move_fail#memories");
-            exit;
-        }
-
-        $insertStmt = $mysqli->prepare("INSERT INTO `memories` (`title`, `description`, `image_path`) VALUES (?, ?, ?)");
-        if ($insertStmt) {
-            $insertStmt->bind_param("sss", $title, $description, $targetRelPath);
-            $ok = $insertStmt->execute();
-            $insertStmt->close();
-
-            if ($ok) {
-                header("Location: " . $cleanUrl . "?notice=saved#memories");
-                exit;
-            }
-        }
-
-        if (file_exists($targetAbsPath)) {
-            @unlink($targetAbsPath);
-        }
-        header("Location: " . $cleanUrl . "?notice=db_fail#memories");
-        exit;
-    }
-}
-
-$noticeCode = $_GET["notice"] ?? "";
-switch ($noticeCode) {
-    case "saved":
-        $statusMessage = "New memory photo saved and added to the gallery.";
-        $statusType = "success";
-        break;
-    case "song_saved":
-        $statusMessage = "Music player updated with your new YouTube track.";
-        $statusType = "success";
-        break;
-    case "missing_song_fields":
-        $statusMessage = "Please enter both a song title and an artist name.";
-        $statusType = "error";
-        break;
-    case "invalid_yt_url":
-        $statusMessage = "Please enter a valid YouTube video link (watch, youtu.be, shorts, or embed).";
-        $statusType = "error";
-        break;
-    case "missing_title":
-        $statusMessage = "Please enter a title for the memory.";
-        $statusType = "error";
-        break;
-    case "no_file":
-    case "upload_err":
-        $statusMessage = "Please choose a valid photo file to upload.";
-        $statusType = "error";
-        break;
-    case "bad_type":
-        $statusMessage = "Unsupported image type. Use JPG, PNG, WEBP, or GIF.";
-        $statusType = "error";
-        break;
-    case "too_large":
-        $statusMessage = "Photo size must be 5 MB or smaller.";
-        $statusType = "error";
-        break;
-    case "move_fail":
-        $statusMessage = "Unable to store the uploaded photo in uploads/memories/.";
-        $statusType = "error";
-        break;
-    case "db_fail":
-        $statusMessage = "Database operation could not be completed.";
-        $statusType = "error";
-        break;
-}
-
-if ($dbError !== "") {
-    $statusMessage = $dbError;
-    $statusType = "error";
-}
-
-// =========================================
-// 3. LOAD CURRENT SONG & MEMORIES FROM MYSQLI
-// =========================================
-$currentSong = [
-    "title" => "Count on Me",
-    "artist" => "Bruno Mars",
-    "youtube_url" => "https://www.youtube.com/watch?v=6k8cpUkKK4c",
-    "youtube_id" => "6k8cpUkKK4c"
-];
-
-$memories = [];
-if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
-    $songStmt = $mysqli->prepare("SELECT `title`, `artist`, `youtube_url`, `youtube_id` FROM `music_settings` WHERE `id` = 1 LIMIT 1");
-    if ($songStmt) {
-        $songStmt->execute();
-        $sRes = $songStmt->get_result();
-        if ($sRow = $sRes->fetch_assoc()) {
-            $verifiedVid = extractYouTubeVideoId((string)$sRow["youtube_url"]) ?? (string)$sRow["youtube_id"];
-            if ($verifiedVid !== null && preg_match('/^[A-Za-z0-9_-]{11}$/', $verifiedVid)) {
-                $currentSong = [
-                    "title" => (string)$sRow["title"],
-                    "artist" => (string)$sRow["artist"],
-                    "youtube_url" => (string)$sRow["youtube_url"],
-                    "youtube_id" => $verifiedVid
-                ];
-            }
-        }
-        $songStmt->close();
-    }
-
-    $selectStmt = $mysqli->prepare("SELECT `id`, `title`, `description`, `image_path`, `created_at` FROM `memories` ORDER BY `id` DESC");
-    if ($selectStmt) {
-        $selectStmt->execute();
-        $result = $selectStmt->get_result();
-        while ($row = $result->fetch_assoc()) {
-            $memories[] = $row;
-        }
-        $selectStmt->close();
-    }
-}
-?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>A Little Appreciation for <?php echo htmlspecialchars($friendName); ?></title>
+    <title>A Little Appreciation for Cat Seller</title>
 
     <style>
         :root {
@@ -553,7 +158,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
         }
 
         /* =========================================
-           AMBIENT FLOATING 3D FLOWERS (DEPTH & EDGE-SAFE)
+           AMBIENT FLOATING 3D FLOWERS
         ========================================= */
         .ambient-flower-field {
             position: fixed;
@@ -900,6 +505,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
         }
 
         .status-banner {
+            display: none;
             max-width: 1040px;
             margin: 18px auto 0;
             padding: 12px 18px;
@@ -907,6 +513,10 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             font-size: 13.5px;
             text-align: center;
             animation: bloomNoteReveal 0.35s ease;
+        }
+
+        .status-banner.is-visible {
+            display: block;
         }
 
         .status-banner.success {
@@ -919,12 +529,6 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             background: #FDE8E8;
             color: #9B2C2C;
             border: 1px solid #F5B7B1;
-        }
-
-        .status-banner.info {
-            background: #E5F3FC;
-            color: #2B5F7D;
-            border: 1px solid #B7DEF5;
         }
 
         /* =========================================
@@ -1790,10 +1394,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
 
 <body>
 
-    <!-- Ambient Background Floating CSS 3D Flowers (Depth-Varied) -->
     <div class="ambient-flower-field" id="ambientFlowerField" aria-hidden="true"></div>
-
-    <!-- JS-Controlled CSS 3D Flower Section Transition Container -->
     <div id="section-flower-transition" aria-hidden="true"></div>
 
     <!-- =========================================
@@ -1804,7 +1405,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             <div class="flower-3d-object intro-left-flower" data-petals="6"></div>
             <div class="flower-3d-object intro-center-flower" data-petals="8"></div>
             <div class="flower-3d-object intro-right-flower" data-petals="7"></div>
-            <span class="intro-label-pill">for <?php echo htmlspecialchars($friendName); ?></span>
+            <span class="intro-label-pill">for Cat Seller</span>
         </div>
 
         <h2 class="intro-title">A little note is waiting for you...</h2>
@@ -1843,11 +1444,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
         </nav>
     </header>
 
-    <?php if ($statusMessage !== ""): ?>
-        <div class="status-banner <?php echo htmlspecialchars($statusType); ?>">
-            <?php echo htmlspecialchars($statusMessage); ?>
-        </div>
-    <?php endif; ?>
+    <div class="status-banner" id="statusBanner" role="status" aria-live="polite"></div>
 
     <!-- =========================================
          HERO SECTION
@@ -1856,7 +1453,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
         <p class="subtitle">A LITTLE SOMETHING FOR YOU</p>
 
         <h1>
-            Hello, <span><?php echo htmlspecialchars($friendName); ?></span>.
+            Hello, <span>Cat Seller</span>.
         </h1>
 
         <p class="hero-text">
@@ -1950,69 +1547,33 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
 
             <div class="upload-drawer" id="memoryUploadDrawer" aria-hidden="true">
                 <h3>Add a New Memory</h3>
-                <p class="drawer-sub">Upload a photo (JPG, PNG, WEBP, or GIF up to 5 MB) to save it to the gallery.</p>
+                <p class="drawer-sub">Choose a photo (JPG, PNG, WEBP, or GIF) to add it to your gallery.</p>
 
-                <form method="POST" enctype="multipart/form-data" id="memoryUploadForm" onsubmit="handleSingleSubmit(this)">
-                    <input type="hidden" name="action" value="upload_memory">
-
+                <form id="memoryUploadForm" onsubmit="return handleMemoryAdd(event)">
                     <div class="form-field">
                         <label for="memory_photo">Photo Upload</label>
-                        <input type="file" id="memory_photo" name="memory_photo" accept=".jpg,.jpeg,.png,.webp,.gif" required>
+                        <input type="file" id="memory_photo" accept=".jpg,.jpeg,.png,.webp,.gif" required>
                     </div>
 
                     <div class="form-field">
                         <label for="memory_title">Memory Title</label>
-                        <input type="text" id="memory_title" name="memory_title" maxlength="180" placeholder="e.g. Afternoon Walk" required>
+                        <input type="text" id="memory_title" maxlength="180" placeholder="e.g. Afternoon Walk" required>
                     </div>
 
                     <div class="form-field">
                         <label for="memory_description">Description</label>
-                        <textarea id="memory_description" name="memory_description" placeholder="Write a short description for this memory..."></textarea>
+                        <textarea id="memory_description" placeholder="Write a short description for this memory..."></textarea>
                     </div>
 
                     <div class="drawer-actions">
-                        <button type="submit" class="btn-primary" id="uploadMemorySubmitBtn">Upload</button>
+                        <button type="submit" class="btn-primary">Upload</button>
                         <button type="button" class="cancel-btn" onclick="hideMemoryUploadForm()">Cancel</button>
                     </div>
                 </form>
             </div>
         </div>
 
-        <div class="memory-gallery">
-            <?php if (empty($memories)): ?>
-                <p class="section-description" style="grid-column: 1 / -1;">
-                    No memories saved yet.
-                </p>
-            <?php else: ?>
-                <?php foreach ($memories as $idx => $mem): ?>
-                    <?php
-                    $fallbackNum = ($idx % 3) + 1;
-                    $fallbackImg = "https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory+" . $fallbackNum;
-                    $imgAttr = htmlspecialchars($mem['image_path'], ENT_QUOTES, 'UTF-8');
-                    $fbAttr = htmlspecialchars($fallbackImg, ENT_QUOTES, 'UTF-8');
-                    ?>
-                    <article class="memory-card"
-                             data-img="<?php echo $imgAttr; ?>"
-                             data-fallback="<?php echo $fbAttr; ?>"
-                             data-title="<?php echo htmlspecialchars($mem['title'], ENT_QUOTES, 'UTF-8'); ?>"
-                             data-desc="<?php echo htmlspecialchars($mem['description'], ENT_QUOTES, 'UTF-8'); ?>"
-                             onclick="openMemoryModal(this)">
-                        <div class="memory-media-wrap">
-                            <img src="<?php echo $imgAttr; ?>"
-                                 alt="<?php echo htmlspecialchars($mem['title'], ENT_QUOTES, 'UTF-8'); ?>"
-                                 width="800"
-                                 height="600"
-                                 loading="lazy"
-                                 decoding="async"
-                                 onerror="this.onerror=null;this.src='<?php echo $fbAttr; ?>';">
-                            <span class="memory-view-pill">View Photo</span>
-                        </div>
-                        <h3><?php echo htmlspecialchars($mem['title']); ?></h3>
-                        <p><?php echo htmlspecialchars($mem['description']); ?></p>
-                    </article>
-                <?php endforeach; ?>
-            <?php endif; ?>
-        </div>
+        <div class="memory-gallery" id="memoryGalleryGrid"></div>
     </section>
 
     <!-- =========================================
@@ -2029,8 +1590,8 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             <div class="music-header-bar">
                 <div class="music-song-info">
                     <p class="track-meta-tag">Now Featured</p>
-                    <h3 class="track-song-title" id="displayedSongTitle"><?php echo htmlspecialchars($currentSong["title"]); ?></h3>
-                    <p class="track-artist-name" id="displayedArtistName"><?php echo htmlspecialchars($currentSong["artist"]); ?></p>
+                    <h3 class="track-song-title" id="displayedSongTitle">Count on Me</h3>
+                    <p class="track-artist-name" id="displayedArtistName">Bruno Mars</p>
                 </div>
 
                 <button type="button"
@@ -2046,42 +1607,24 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             <div class="song-settings-drawer" id="songSettingsDrawer" aria-hidden="true">
                 <div class="song-settings-title">Update Featured YouTube Song</div>
 
-                <form method="POST" id="songSettingsForm" onsubmit="handleSingleSubmit(this)">
-                    <input type="hidden" name="action" value="update_song">
-
+                <form id="songSettingsForm" onsubmit="return handleSongSave(event)">
                     <div class="form-field">
                         <label for="song_title">Song Title</label>
-                        <input type="text"
-                               id="song_title"
-                               name="song_title"
-                               maxlength="180"
-                               value="<?php echo htmlspecialchars($currentSong["title"]); ?>"
-                               required>
+                        <input type="text" id="song_title" maxlength="180" required>
                     </div>
 
                     <div class="form-field">
                         <label for="artist_name">Artist Name</label>
-                        <input type="text"
-                               id="artist_name"
-                               name="artist_name"
-                               maxlength="180"
-                               value="<?php echo htmlspecialchars($currentSong["artist"]); ?>"
-                               required>
+                        <input type="text" id="artist_name" maxlength="180" required>
                     </div>
 
                     <div class="form-field">
                         <label for="youtube_url">YouTube Video URL</label>
-                        <input type="url"
-                               id="youtube_url"
-                               name="youtube_url"
-                               maxlength="500"
-                               value="<?php echo htmlspecialchars($currentSong["youtube_url"]); ?>"
-                               placeholder="https://www.youtube.com/watch?v=..."
-                               required>
+                        <input type="url" id="youtube_url" maxlength="500" placeholder="https://www.youtube.com/watch?v=..." required>
                     </div>
 
                     <div class="drawer-actions">
-                        <button type="submit" class="btn-primary" id="saveSongSubmitBtn">Save Changes</button>
+                        <button type="submit" class="btn-primary">Save Changes</button>
                         <button type="button" class="cancel-btn" onclick="hideSongSettingsForm()">Cancel</button>
                     </div>
                 </form>
@@ -2090,8 +1633,8 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             <div class="yt-frame-wrapper">
                 <iframe
                     id="youtubePlayerFrame"
-                    src="https://www.youtube.com/embed/<?php echo htmlspecialchars($currentSong["youtube_id"]); ?>?rel=0&modestbranding=1"
-                    title="<?php echo htmlspecialchars($currentSong["title"] . " - " . $currentSong["artist"]); ?>"
+                    src="https://www.youtube.com/embed/6k8cpUkKK4c?rel=0&modestbranding=1"
+                    title="Count on Me - Bruno Mars"
                     loading="lazy"
                     allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowfullscreen>
@@ -2099,9 +1642,9 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             </div>
 
             <div class="music-footer-note">
-                <span><strong><?php echo htmlspecialchars($currentSong["title"]); ?></strong> &mdash; <?php echo htmlspecialchars($currentSong["artist"]); ?></span>
+                <span id="musicFooterTrack"><strong>Count on Me</strong> &mdash; Bruno Mars</span>
                 <a id="externalYouTubeLink"
-                   href="<?php echo htmlspecialchars($currentSong["youtube_url"]); ?>"
+                   href="https://www.youtube.com/watch?v=6k8cpUkKK4c"
                    target="_blank"
                    rel="noopener noreferrer">
                     Open on YouTube
@@ -2126,49 +1669,281 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
          FOOTER
     ========================================= -->
     <footer>
-        <p>Made especially for <strong><?php echo htmlspecialchars($friendName); ?></strong></p>
+        <p>Made especially for <strong>Cat Seller</strong></p>
         <p>2026 | A little space of appreciation.</p>
     </footer>
 
     <!-- =========================================
-         JAVASCRIPT: 3D FLOWERS, MENU, TOGGLES & MODAL
+         JAVASCRIPT: 3D FLOWERS, MENU, GALLERY & MUSIC
     ========================================= -->
     <script>
+        const MEMORIES_STORAGE_KEY = "catseller_html_memories_v1";
+        const SONG_STORAGE_KEY = "catseller_html_song_v1";
+
+        const DEFAULT_SONG = {
+            title: "Count on Me",
+            artist: "Bruno Mars",
+            youtubeUrl: "https://www.youtube.com/watch?v=6k8cpUkKK4c",
+            youtubeId: "6k8cpUkKK4c"
+        };
+
+        const STARTER_MEMORIES = [
+            {
+                title: "Little Moments",
+                description: "The quiet, effortless conversations that turn an ordinary day into a good one.",
+                img: "images/memory1.jpg",
+                fallback: "https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory+1"
+            },
+            {
+                title: "Good Times",
+                description: "The moments that bring an instant smile whenever they cross my mind.",
+                img: "images/memory2.jpg",
+                fallback: "https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory+2"
+            },
+            {
+                title: "Unforgettable",
+                description: "Little things worth keeping—thank you for making every memory brighter.",
+                img: "images/memory3.jpg",
+                fallback: "https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory+3"
+            }
+        ];
+
         let petalClickCount = 0;
         let sectionTransitionTimer = null;
-
+        let noticeTimer = null;
         const prefersReducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-        (function cleanNoticeParam() {
-            if (window.location.search.indexOf("notice=") !== -1) {
-                const url = new URL(window.location.href);
-                url.searchParams.delete("notice");
-                window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
-            }
-        })();
-
-        function handleSingleSubmit(formEl) {
-            if (!formEl) return;
-            if (formEl.dataset.submitting === "true") {
-                return false;
-            }
-            formEl.dataset.submitting = "true";
-            const submitButtons = formEl.querySelectorAll('button[type="submit"]');
-            for (let i = 0; i < submitButtons.length; i++) {
-                submitButtons[i].disabled = true;
-            }
-            spawnClickPetals(5);
-            return true;
+        function showNotice(text, type = "success") {
+            const banner = document.getElementById("statusBanner");
+            if (!banner) return;
+            banner.textContent = text;
+            banner.className = "status-banner is-visible " + type;
+            clearTimeout(noticeTimer);
+            noticeTimer = setTimeout(() => {
+                banner.className = "status-banner";
+                banner.textContent = "";
+            }, 4000);
         }
 
+        function extractYouTubeVideoId(rawUrl) {
+            if (!rawUrl || typeof rawUrl !== "string") return null;
+            try {
+                const parsed = new URL(rawUrl.trim());
+                if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+                const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+                let vid = "";
+
+                if (host === "youtu.be") {
+                    vid = parsed.pathname.replace(/^\/+/, "").split("/")[0] || "";
+                } else if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
+                    const path = parsed.pathname.replace(/^\/+|\/+$/g, "");
+                    if (path === "watch") {
+                        vid = parsed.searchParams.get("v") || "";
+                    } else if (/^(embed|shorts|v)\//.test(path)) {
+                        vid = path.split("/")[1] || "";
+                    }
+                }
+                return /^[A-Za-z0-9_-]{11}$/.test(vid) ? vid : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function loadSong() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(SONG_STORAGE_KEY) || "null");
+                if (saved && saved.title && saved.artist && saved.youtubeUrl) {
+                    const vid = extractYouTubeVideoId(saved.youtubeUrl) || saved.youtubeId;
+                    if (vid && /^[A-Za-z0-9_-]{11}$/.test(vid)) {
+                        return {
+                            title: String(saved.title),
+                            artist: String(saved.artist),
+                            youtubeUrl: String(saved.youtubeUrl),
+                            youtubeId: vid
+                        };
+                    }
+                }
+            } catch (e) {}
+            return { ...DEFAULT_SONG };
+        }
+
+        function renderSong(song) {
+            document.getElementById("displayedSongTitle").textContent = song.title;
+            document.getElementById("displayedArtistName").textContent = song.artist;
+            document.getElementById("song_title").value = song.title;
+            document.getElementById("artist_name").value = song.artist;
+            document.getElementById("youtube_url").value = song.youtubeUrl;
+
+            const iframe = document.getElementById("youtubePlayerFrame");
+            iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(song.youtubeId) + "?rel=0&modestbranding=1";
+            iframe.title = song.title + " - " + song.artist;
+
+            document.getElementById("musicFooterTrack").innerHTML =
+                "<strong>" + escapeHtml(song.title) + "</strong> &mdash; " + escapeHtml(song.artist);
+            document.getElementById("externalYouTubeLink").href = song.youtubeUrl;
+        }
+
+        function handleSongSave(event) {
+            event.preventDefault();
+            const title = document.getElementById("song_title").value.trim();
+            const artist = document.getElementById("artist_name").value.trim();
+            const youtubeUrl = document.getElementById("youtube_url").value.trim();
+            const videoId = extractYouTubeVideoId(youtubeUrl);
+
+            if (!title || !artist) {
+                showNotice("Please enter both a song title and an artist name.", "error");
+                return false;
+            }
+            if (!videoId) {
+                showNotice("Please enter a valid YouTube video URL.", "error");
+                return false;
+            }
+
+            const updated = { title, artist, youtubeUrl, youtubeId: videoId };
+            try {
+                localStorage.setItem(SONG_STORAGE_KEY, JSON.stringify(updated));
+            } catch (e) {}
+            renderSong(updated);
+            hideSongSettingsForm();
+            spawnClickPetals(5);
+            showNotice("Music player updated with your new YouTube song.", "success");
+            return false;
+        }
+
+        function loadMemories() {
+            try {
+                const raw = localStorage.getItem(MEMORIES_STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        return parsed;
+                    }
+                }
+            } catch (e) {}
+            return STARTER_MEMORIES.slice();
+        }
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        function renderMemories(list) {
+            const grid = document.getElementById("memoryGalleryGrid");
+            if (!grid) return;
+
+            if (!list.length) {
+                grid.innerHTML = '<p class="section-description" style="grid-column: 1 / -1;">No memories saved yet.</p>';
+                return;
+            }
+
+            const frag = document.createDocumentFragment();
+            for (let i = 0; i < list.length; i++) {
+                const mem = list[i];
+                const fb = mem.fallback || ("https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory+" + ((i % 3) + 1));
+
+                const article = document.createElement("article");
+                article.className = "memory-card";
+                article.setAttribute("data-img", mem.img);
+                article.setAttribute("data-fallback", fb);
+                article.setAttribute("data-title", mem.title);
+                article.setAttribute("data-desc", mem.description);
+                article.onclick = function () { openMemoryModal(this); };
+
+                const mediaWrap = document.createElement("div");
+                mediaWrap.className = "memory-media-wrap";
+
+                const img = document.createElement("img");
+                img.src = mem.img;
+                img.alt = mem.title;
+                img.width = 800;
+                img.height = 600;
+                img.loading = "lazy";
+                img.decoding = "async";
+                img.onerror = function () {
+                    this.onerror = null;
+                    this.src = fb;
+                };
+
+                const pill = document.createElement("span");
+                pill.className = "memory-view-pill";
+                pill.textContent = "View Photo";
+
+                mediaWrap.appendChild(img);
+                mediaWrap.appendChild(pill);
+
+                const h3 = document.createElement("h3");
+                h3.textContent = mem.title;
+
+                const p = document.createElement("p");
+                p.textContent = mem.description;
+
+                article.appendChild(mediaWrap);
+                article.appendChild(h3);
+                article.appendChild(p);
+                frag.appendChild(article);
+            }
+
+            grid.innerHTML = "";
+            grid.appendChild(frag);
+        }
+
+        function handleMemoryAdd(event) {
+            event.preventDefault();
+            const fileInput = document.getElementById("memory_photo");
+            const titleInput = document.getElementById("memory_title");
+            const descInput = document.getElementById("memory_description");
+
+            const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+            const title = titleInput ? titleInput.value.trim() : "";
+            const description = (descInput && descInput.value.trim()) ? descInput.value.trim() : "A special moment kept in this sky-blue space.";
+            const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
+            if (!title) {
+                showNotice("Please enter a memory title.", "error");
+                return false;
+            }
+            if (!file || allowedTypes.indexOf(file.type) === -1) {
+                showNotice("Please choose a valid JPG, PNG, WEBP, or GIF image.", "error");
+                return false;
+            }
+
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                const current = loadMemories();
+                current.unshift({
+                    title,
+                    description,
+                    img: String(e.target.result || ""),
+                    fallback: "https://placehold.co/800x600/DCEFFC/4A90B8?text=Memory"
+                });
+                try {
+                    localStorage.setItem(MEMORIES_STORAGE_KEY, JSON.stringify(current));
+                } catch (err) {
+                    showNotice("Photo is too large for browser storage; added for this session.", "error");
+                }
+                renderMemories(current);
+                hideMemoryUploadForm();
+                spawnClickPetals(6);
+                showNotice("New memory added to the gallery.", "success");
+            };
+            reader.readAsDataURL(file);
+            return false;
+        }
+
+        // =========================================
+        // 3D FLOWERS & SECTION TRANSITIONS
+        // =========================================
         function build3DFlowerElement(petals = 8, sizePx = null) {
             const count = Math.max(5, Math.min(12, parseInt(petals, 10) || 8));
             const flower = document.createElement("div");
             flower.className = "flower-3d-object";
             flower.style.setProperty("--petal-total", String(count));
-            if (sizePx) {
-                flower.style.setProperty("--f-size", sizePx + "px");
-            }
+            if (sizePx) flower.style.setProperty("--f-size", sizePx + "px");
 
             const assembly = document.createElement("div");
             assembly.className = "flower-3d-assembly";
@@ -2248,7 +2023,6 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
                 node.style.setProperty("--float-delay", item.delay);
                 node.style.setProperty("--f-depth", item.depth);
                 node.style.setProperty("--f-opacity", item.opacity);
-
                 node.appendChild(build3DFlowerElement(item.petals, item.size));
                 frag.appendChild(node);
             }
@@ -2257,7 +2031,6 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
 
         function playSectionFlowerTransition() {
             if (prefersReducedMotion) return;
-
             const stage = document.getElementById("section-flower-transition");
             if (!stage) return;
 
@@ -2282,7 +2055,6 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
                 wrapper.style.setProperty("--t-dur", pt.dur);
                 wrapper.style.setProperty("--t-depth", pt.depth);
                 wrapper.style.animationDelay = pt.delay;
-
                 wrapper.appendChild(build3DFlowerElement(pt.petals, pt.size));
                 frag.appendChild(wrapper);
             }
@@ -2311,9 +2083,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
         }
 
         function transitionToSection(event, sectionId) {
-            if (event) {
-                event.preventDefault();
-            }
+            if (event) event.preventDefault();
             setMobileMenuState(false);
 
             const target = document.getElementById(sectionId);
@@ -2326,26 +2096,20 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
 
         function openSpaceWithBloom() {
             const overlay = document.getElementById("intro-overlay");
-            if (overlay) {
-                overlay.classList.add("opened");
-            }
+            if (overlay) overlay.classList.add("opened");
             playSectionFlowerTransition();
             spawnClickPetals(7);
         }
 
         function toggleNoteBloom(card) {
             card.classList.toggle("active");
-            if (card.classList.contains("active")) {
-                spawnClickPetals(4);
-            }
+            if (card.classList.contains("active")) spawnClickPetals(4);
         }
 
         function shower3DFlowerPetals() {
             petalClickCount++;
             const counter = document.getElementById("petal-count");
-            if (counter) {
-                counter.textContent = String(petalClickCount);
-            }
+            if (counter) counter.textContent = String(petalClickCount);
             spawnClickPetals(9);
         }
 
@@ -2370,9 +2134,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
                     petal.style.setProperty("--tp-dur", dur);
 
                     document.body.appendChild(petal);
-                    setTimeout(() => {
-                        petal.remove();
-                    }, 3000);
+                    setTimeout(() => petal.remove(), 3000);
                 }, i * 55);
             }
         }
@@ -2389,9 +2151,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
                 btn.classList.add("is-expanded");
                 btn.setAttribute("aria-expanded", "true");
             }
-            if (label) {
-                label.textContent = "Hide Upload Form";
-            }
+            if (label) label.textContent = "Hide Upload Form";
             spawnClickPetals(4);
         }
 
@@ -2405,31 +2165,19 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
                 drawer.classList.remove("is-open");
                 drawer.setAttribute("aria-hidden", "true");
             }
-            if (form) {
-                form.reset();
-                form.dataset.submitting = "false";
-                const subBtns = form.querySelectorAll('button[type="submit"]');
-                for (let i = 0; i < subBtns.length; i++) {
-                    subBtns[i].disabled = false;
-                }
-            }
+            if (form) form.reset();
             if (btn) {
                 btn.classList.remove("is-expanded");
                 btn.setAttribute("aria-expanded", "false");
             }
-            if (label) {
-                label.textContent = "+ Add New Memory";
-            }
+            if (label) label.textContent = "+ Add New Memory";
         }
 
         function toggleMemoryUploadForm() {
             const drawer = document.getElementById("memoryUploadDrawer");
             if (!drawer) return;
-            if (drawer.classList.contains("is-open")) {
-                hideMemoryUploadForm();
-            } else {
-                showMemoryUploadForm();
-            }
+            if (drawer.classList.contains("is-open")) hideMemoryUploadForm();
+            else showMemoryUploadForm();
         }
 
         function toggleSongSettingsForm() {
@@ -2442,9 +2190,7 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             } else {
                 drawer.classList.add("is-open");
                 drawer.setAttribute("aria-hidden", "false");
-                if (btn) {
-                    btn.setAttribute("aria-expanded", "true");
-                }
+                if (btn) btn.setAttribute("aria-expanded", "true");
                 spawnClickPetals(4);
             }
         }
@@ -2452,22 +2198,11 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
         function hideSongSettingsForm() {
             const drawer = document.getElementById("songSettingsDrawer");
             const btn = document.getElementById("changeSongToggleBtn");
-            const form = document.getElementById("songSettingsForm");
-
             if (drawer) {
                 drawer.classList.remove("is-open");
                 drawer.setAttribute("aria-hidden", "true");
             }
-            if (form) {
-                form.dataset.submitting = "false";
-                const subBtns = form.querySelectorAll('button[type="submit"]');
-                for (let i = 0; i < subBtns.length; i++) {
-                    subBtns[i].disabled = false;
-                }
-            }
-            if (btn) {
-                btn.setAttribute("aria-expanded", "false");
-            }
+            if (btn) btn.setAttribute("aria-expanded", "false");
         }
 
         function openMemoryModal(cardEl) {
@@ -2477,8 +2212,8 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
             const fallbackSrc = cardEl.getAttribute("data-fallback");
 
             imgEl.onerror = function () {
-                imgEl.onerror = null;
-                imgEl.src = fallbackSrc;
+                this.onerror = null;
+                this.src = fallbackSrc;
             };
             imgEl.src = primarySrc;
 
@@ -2489,16 +2224,12 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
         }
 
         function handleModalBackdrop(event) {
-            if (event.target && event.target.id === "photoModal") {
-                closePhotoModal();
-            }
+            if (event.target && event.target.id === "photoModal") closePhotoModal();
         }
 
         function closePhotoModal() {
             const modal = document.getElementById("photoModal");
-            if (modal) {
-                modal.classList.remove("show");
-            }
+            if (modal) modal.classList.remove("show");
         }
 
         document.addEventListener("keydown", function (e) {
@@ -2510,6 +2241,8 @@ if ($dbError === "" && $mysqli instanceof mysqli && !$mysqli->connect_errno) {
 
         hydrateStatic3DFlowers(document);
         initAmbient3DFlowerField();
+        renderMemories(loadMemories());
+        renderSong(loadSong());
     </script>
 
 </body>
